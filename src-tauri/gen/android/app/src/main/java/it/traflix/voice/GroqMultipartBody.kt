@@ -4,6 +4,12 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 
+/** Dictation model: the latency-oriented Whisper variant. */
+internal const val GROQ_FAST_MODEL = "whisper-large-v3-turbo"
+
+/** Manual file model: the accuracy-oriented variant, ~20% slower per request. */
+internal const val GROQ_ACCURATE_MODEL = "whisper-large-v3"
+
 internal class GroqMultipartBody(
   private val file: File,
   language: String,
@@ -11,6 +17,7 @@ internal class GroqMultipartBody(
   fileName: String = "recording.wav",
   contentType: String = "audio/wav",
   minimumFileBytes: Long = WAV_HEADER_BYTES + 1,
+  model: String = GROQ_FAST_MODEL,
 ) {
   private val expectedFileLength = file.length().also {
     if (!file.isFile || it < minimumFileBytes) {
@@ -27,7 +34,7 @@ internal class GroqMultipartBody(
       append(value)
       append("\r\n")
     }
-    textPart("model", "whisper-large-v3-turbo")
+    textPart("model", model)
     textPart("response_format", "json")
     if (language.isNotBlank() && language != "auto") textPart("language", language)
     append("--$boundary\r\n")

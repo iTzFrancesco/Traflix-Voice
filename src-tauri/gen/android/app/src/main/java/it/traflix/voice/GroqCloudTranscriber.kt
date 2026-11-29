@@ -41,12 +41,13 @@ class GroqCloudTranscriber(context: Context) {
     uploadFileName: String = "recording.wav",
     contentType: String = "audio/wav",
     minimumFileBytes: Long = WAV_HEADER_BYTES + 1,
+    model: String = GROQ_FAST_MODEL,
   ) {
     cancel()
     val generation = requestGeneration.incrementAndGet()
     val queuedAt = SystemClock.elapsedRealtime()
     synchronized(requestLock) { pendingFiles.add(file) }
-    Log.i(TAG, "transcription queued bytes=${file.length()} language=$language")
+    Log.i(TAG, "transcription queued bytes=${file.length()} language=$language model=$model")
     executor.execute {
       if (!isCurrent(generation)) {
         forgetFile(file)
@@ -58,7 +59,7 @@ class GroqCloudTranscriber(context: Context) {
         "transcription request started queueWaitMs=${SystemClock.elapsedRealtime() - queuedAt}",
       )
       val result = runCatching {
-        request(file, language, generation, uploadFileName, contentType, minimumFileBytes)
+        request(file, language, generation, uploadFileName, contentType, minimumFileBytes, model)
       }
       if (!isCurrent(generation)) {
         forgetFile(file)
@@ -119,6 +120,7 @@ class GroqCloudTranscriber(context: Context) {
     uploadFileName: String,
     contentType: String,
     minimumFileBytes: Long,
+    model: String,
   ): String {
     ensureCurrent(generation)
     val apiKey = VoiceSecretsStore(appContext).groqApiKey()
@@ -136,6 +138,7 @@ class GroqCloudTranscriber(context: Context) {
       fileName = uploadFileName,
       contentType = contentType,
       minimumFileBytes = minimumFileBytes,
+      model = model,
     )
     val connection = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
       requestMethod = "POST"
