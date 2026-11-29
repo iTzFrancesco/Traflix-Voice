@@ -55,24 +55,6 @@ class GroqMultipartBodyTest {
   }
 
   @Test
-  fun manualFileUploadsUseTheAccuracyModel() {
-    val file = files.newFile("shared-audio.ogg").apply { writeBytes(byteArrayOf(42)) }
-    val body = GroqMultipartBody(
-      file = file,
-      language = "it",
-      boundary = BOUNDARY,
-      minimumFileBytes = 1,
-      model = GROQ_ACCURATE_MODEL,
-    )
-    val output = ByteArrayOutputStream()
-    body.writeTo(output) {}
-    val request = output.toString(Charsets.UTF_8.name())
-
-    assertTrue(request.contains("name=\"model\"\r\n\r\nwhisper-large-v3\r\n"))
-    assertFalse(request.contains(GROQ_FAST_MODEL))
-  }
-
-  @Test
   fun calculatesLengthsBeyondIntRangeWithoutAllocatingTheWav() {
     val envelopeBytes = legacyBody(ByteArray(0), "中文-é", BOUNDARY).size.toLong()
     for (length in listOf(Int.MAX_VALUE.toLong() + 17L, Long.MAX_VALUE - envelopeBytes)) {

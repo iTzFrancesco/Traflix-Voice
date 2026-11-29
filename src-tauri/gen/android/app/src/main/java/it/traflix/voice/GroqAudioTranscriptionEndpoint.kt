@@ -47,9 +47,6 @@ class GroqAudioTranscriptionEndpoint(context: Context) {
           uploadFileName = upload.fileName,
           contentType = upload.contentType,
           minimumFileBytes = 1,
-          // Manual file transcription: the user chose the audio and can wait,
-          // so this path uses the accuracy model instead of the dictation one.
-          model = GROQ_ACCURATE_MODEL,
         )
         continuation.invokeOnCancellation { transcriber.cancel() }
       }
