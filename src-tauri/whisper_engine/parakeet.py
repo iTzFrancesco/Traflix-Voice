@@ -162,7 +162,9 @@ class ParakeetRecognizer:
     def close(self):
         self._recognizer = None
 
-    def transcribe(self, recording, language=""):
+    def transcribe(self, recording, language="", quality=False):
+        # This adapter drives a raw stream recognizer: it exposes no decode
+        # profile, so a file transcription gets the same output as dictation.
         recognizer = self._recognizer
         audio = _compact_digital_pauses(np.ascontiguousarray(recording, dtype=np.float32).reshape(-1))
         chunks = _split_at_pauses(audio)
@@ -186,13 +188,13 @@ class _AdaptiveSession:
         self.log = log_func
         self.lock = threading.Lock()
 
-    def transcribe(self, recording, language):
+    def transcribe(self, recording, language, quality=False):
         from whisper_engine import native_parakeet
         with self.lock:
             if self.model is None:
                 self.model = self.cpu_factory()
             try:
-                return self.model.transcribe(recording, language=language)
+                return self.model.transcribe(recording, language=language, quality=quality)
             except Exception:
                 if self.model._session.metadata.get("backend") == "cpu":
                     raise
@@ -201,7 +203,7 @@ class _AdaptiveSession:
                 native_parakeet.disable_gpu()
                 self.log({"status": "warning", "message": "GPU non disponibile. Passaggio automatico alla CPU."})
                 self.model = self.cpu_factory()
-                return self.model.transcribe(recording, language=language)
+                return self.model.transcribe(recording, language=language, quality=quality)
 
     def close(self):
         with self.lock:
@@ -226,10 +228,10 @@ class AdaptiveRecognizer:
     def close(self):
         self._recognizer = None
 
-    def transcribe(self, recording, language=""):
+    def transcribe(self, recording, language="", quality=False):
         if self._recognizer is None:
             raise RuntimeError("La sessione Parakeet Ultra è stata rilasciata.")
-        return self._recognizer.transcribe(recording, language)
+        return self._recognizer.transcribe(recording, language, quality=quality)
 
 
 def _load_native(models_dir, log_func):

@@ -17,6 +17,15 @@ retain ownership when the UI unloads the model; the last owner terminates the
 helper, releasing both RAM and GPU allocations. A crashed/timed-out helper is
 terminated and can be recreated on the next dictation.
 
+The helper answers two decode profiles. A dictation keeps the family default,
+including speculative drafts, because the text must land immediately. A manual
+file transcription (`transcribe_audio_file`, always the local provider) sends
+`quality: true`, which disables speculative decoding and requests the model's
+punctuation, number formatting and language hint, so the same Ultra artifact
+trades decode time for a cleaner transcript. The `language` field is honored
+only when the artifact lists that code: an unsupported hint would force the
+wrong language into the decoder instead of letting it autodetect.
+
 The settings model ID is `parakeet-ultra`. Existing v3 model settings migrate to
 this ID. The artifact is `parakeet-ultra-Q8_0.gguf`, 740,363,168 bytes, pinned
 to Hugging Face revision `a1539be1b849ea7463b88343e5277b373d0c4ea9` and checked

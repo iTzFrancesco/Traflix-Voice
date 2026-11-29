@@ -576,7 +576,21 @@ def trim_cloud_silence(recording):
     return recording[start:end]
 
 
-def transcribe_local(model, recording, language, recording_duration, shutting_down, log_func):
+def transcription_timeout(recording_duration, quality=False):
+    """Inference budget for one local run.
+
+    A dictation clip keeps the fixed budget: the recognizer owns the audio and
+    the user is waiting. A file in its accuracy profile decodes slower on
+    purpose, so its budget scales with length instead of failing on a long
+    recording that is merely taking its time.
+    """
+    if not quality:
+        return TRANSCRIPTION_TIMEOUT
+    return max(TRANSCRIPTION_TIMEOUT, _normalize_recording_duration(recording_duration) * 6.0)
+
+
+def transcribe_local(model, recording, language, recording_duration, shutting_down, log_func,
+                     quality=False):
     if _shutdown_requested(shutting_down):
         return
 
@@ -597,16 +611,19 @@ def transcribe_local(model, recording, language, recording_duration, shutting_do
     lang_param = "" if language == "auto" else language
 
     def _run_inference():
-        segments = model.transcribe(trimmed, language=lang_param)
+        # `quality` selects the recognizer's accuracy profile: manual file
+        # transcriptions can trade decode time for a better transcript.
+        segments = model.transcribe(trimmed, language=lang_param, quality=quality)
         text = " ".join(s.text for s in segments).strip()
         return text
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(_run_inference)
+        timeout = transcription_timeout(recording_duration, quality)
         try:
-            text = future.result(timeout=TRANSCRIPTION_TIMEOUT)
+            text = future.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
-            log_func({"status": "error", "message": f"Timeout dopo {TRANSCRIPTION_TIMEOUT}s"})
+            log_func({"status": "error", "message": f"Timeout dopo {int(timeout)}s"})
             log_func({"status": "ready", "message": "Motore Whisper pronto."})
             return
 

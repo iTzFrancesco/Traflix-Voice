@@ -65,18 +65,28 @@ def main():
                 if not part.lower().replace("\\", "/").startswith(sdk.lower().replace("\\", "/"))
             )
         for cpu_only in (False, True):
+            profiles = [{"command": "transcribe", "samples": len(samples)}]
+            if cpu_only:
+                # The manual file profile must decode the same fixture with
+                # speculative drafts off and a language hint applied.
+                profiles.append({"command": "transcribe", "samples": len(samples),
+                                 "quality": True, "language": "en"})
             payload = header({"command": "init", "model": str(model), "cpu_only": cpu_only})
-            payload += header({"command": "transcribe", "samples": len(samples)}) + samples.tobytes()
+            payload += b"".join(header(profile) + samples.tobytes() for profile in profiles)
             payload += header({"command": "quit"})
             result = subprocess.run([str(runtime / args.executable.name)], input=payload,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root,
                                     env=environment, timeout=240, check=True)
             replies = [json.loads(line) for line in result.stdout.splitlines()]
-            assert [r["status"] for r in replies] == ["ready", "result", "bye"], "Native protocol failed"
-            assert "country" in replies[1]["text"].lower(), "Public speech fixture was not recognized"
+            expected = ["ready"] + ["result"] * len(profiles) + ["bye"]
+            assert [r["status"] for r in replies] == expected, "Native protocol failed"
+            transcripts = [r["text"].lower() for r in replies if r["status"] == "result"]
+            assert all("country" in text for text in transcripts), \
+                "Public speech fixture was not recognized"
             print(json.dumps({"native_smoke": "passed", "backend": replies[0]["backend"],
                               "cpu_only": cpu_only, "relocated_runtime": True,
-                              "unicode_path": True, "speech_result": True}))
+                              "unicode_path": True, "speech_result": True,
+                              "quality_profile": cpu_only}))
 
 
 if __name__ == "__main__":

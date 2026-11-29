@@ -4,7 +4,8 @@ use serde::Deserialize;
 use serde_json::json;
 use std::io::{self, BufRead, Read, Write};
 use transcribe_cpp::{
-    Backend, DeviceType, Model, ModelOptions, RunOptions, SessionOptions, TimestampKind,
+    Backend, Capabilities, DeviceType, Feature, Itn, Model, ModelOptions, Pnc, RunOptions,
+    SessionOptions, TimestampKind,
 };
 
 const MAX_SAMPLES: usize = 16_000 * 600;
@@ -19,6 +20,11 @@ enum Command {
     },
     Transcribe {
         samples: usize,
+        /// Manual file transcriptions opt out of the latency shortcuts.
+        #[serde(default)]
+        quality: bool,
+        #[serde(default)]
+        language: Option<String>,
     },
     Probe,
     Quit,
@@ -44,7 +50,12 @@ fn read_audio(input: &mut impl Read, samples: usize) -> Result<Vec<f32>, String>
     Ok(audio)
 }
 
-fn run(model: &Model, samples: &[f32]) -> Result<String, String> {
+fn run(
+    model: &Model,
+    samples: &[f32],
+    quality: bool,
+    language: Option<&str>,
+) -> Result<String, String> {
     let device = model.device().map_err(|e| e.to_string())?;
     // Hex limits CPU decoder workers on GPU to avoid spin-wait contention.
     let options = match device.device_type {
@@ -60,22 +71,57 @@ fn run(model: &Model, samples: &[f32]) -> Result<String, String> {
         .filter(|ms| *ms > 0)
         .and_then(|ms| ms.checked_mul(16))
         .unwrap_or(samples.len());
+    let run_options = decode_options(model, &capabilities, quality, language);
     let mut texts = Vec::new();
     for part in samples.chunks(limit.max(1)) {
         // Drop scratch after each run; retain only the model weights.
         let mut session = model.session_with(&options).map_err(|e| e.to_string())?;
-        let transcript = session
-            .run(
-                part,
-                &RunOptions {
-                    timestamps: TimestampKind::None,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
+        let transcript = session.run(part, &run_options).map_err(|e| e.to_string())?;
         texts.push(transcript.text.trim().to_owned());
     }
     Ok(texts.join(" ").trim().to_owned())
+}
+
+/// Latency-oriented settings for dictation; accuracy-oriented settings for files.
+///
+/// A dictation must answer within a second, so the family default (speculative
+/// decoding) stays. A manually transcribed file can wait: speculative drafts are
+/// disabled and the model returns punctuation, number formatting and the hinted
+/// language instead of its most aggressive guesses.
+fn decode_options(
+    model: &Model,
+    capabilities: &Capabilities,
+    quality: bool,
+    language: Option<&str>,
+) -> RunOptions {
+    let mut options = RunOptions {
+        timestamps: TimestampKind::None,
+        ..Default::default()
+    };
+    if !quality {
+        return options;
+    }
+    if capabilities.supports_spec_decode {
+        options.spec_k_drafts = 0;
+    }
+    if model.supports(Feature::Pnc) {
+        options.pnc = Pnc::On;
+    }
+    if model.supports(Feature::Itn) {
+        options.itn = Itn::On;
+    }
+    if let Some(code) = language.filter(|code| !code.is_empty()) {
+        // An unsupported hint is worse than autodetect: it forces the wrong
+        // language into the decoder instead of letting the model decide.
+        if capabilities
+            .languages
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(code))
+        {
+            options.language = Some(code.to_owned());
+        }
+    }
+    options
 }
 
 fn main() {
@@ -139,17 +185,23 @@ fn main() {
                         return Err("expected Parakeet Ultra".into());
                     }
                     // As in Hex, complete a real inference before announcing readiness.
-                    run(&loaded, &vec![0.0; 24_000])?;
+                    run(&loaded, &vec![0.0; 24_000], false, None)?;
                     let device = loaded.device().map_err(|e| e.to_string())?;
                     let reply = json!({"status":"ready", "backend":device.kind, "device":device.description});
                     model = Some(loaded);
                     Ok(reply)
                 }
-                Command::Transcribe { samples } => {
+                Command::Transcribe {
+                    samples,
+                    quality,
+                    language,
+                } => {
                     let mut audio = read_audio(&mut input, samples)?;
                     audio.resize(audio.len().max(24_000), 0.0);
                     let loaded = model.as_ref().ok_or("model not loaded")?;
-                    Ok(json!({"status":"result", "text":run(loaded, &audio)?}))
+                    Ok(
+                        json!({"status":"result", "text":run(loaded, &audio, quality, language.as_deref())?}),
+                    )
                 }
             }
         })();
@@ -181,5 +233,43 @@ mod tests {
             read_audio(&mut &0.5f32.to_le_bytes()[..], 1).unwrap(),
             vec![0.5]
         );
+    }
+
+    #[test]
+    fn transcribe_defaults_to_the_dictation_profile() {
+        let command: Command =
+            serde_json::from_str(r#"{"command":"transcribe","samples":48}"#).unwrap();
+        match command {
+            Command::Transcribe {
+                samples,
+                quality,
+                language,
+            } => {
+                assert_eq!(samples, 48);
+                assert!(!quality);
+                assert!(language.is_none());
+            }
+            _ => panic!("expected a transcribe command"),
+        }
+    }
+
+    #[test]
+    fn transcribe_accepts_the_file_quality_profile() {
+        let command: Command = serde_json::from_str(
+            r#"{"command":"transcribe","samples":48,"quality":true,"language":"it"}"#,
+        )
+        .unwrap();
+        match command {
+            Command::Transcribe {
+                samples,
+                quality,
+                language,
+            } => {
+                assert_eq!(samples, 48);
+                assert!(quality);
+                assert_eq!(language.as_deref(), Some("it"));
+            }
+            _ => panic!("expected a transcribe command"),
+        }
     }
 }

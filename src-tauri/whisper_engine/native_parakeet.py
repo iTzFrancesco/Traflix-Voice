@@ -176,15 +176,20 @@ class NativeSession:
             self.close()
             raise
 
-    def transcribe(self, audio):
+    def transcribe(self, audio, quality=False, language=None):
         audio = np.ascontiguousarray(audio, dtype="<f4").reshape(-1)
         if not 0 < audio.size <= 16_000 * 600:
             raise ValueError("Il segmento audio supera il limite di 10 minuti.")
+        command = {"command": "transcribe", "samples": int(audio.size)}
+        if quality:
+            command["quality"] = True
+            if language:
+                command["language"] = language
         with self.lock:
             if self.process is None or self.process.poll() is not None:
                 self.close()
                 self.metadata = self._start()
-            return self._exchange({"command": "transcribe", "samples": int(audio.size)}, audio)["text"]
+            return self._exchange(command, audio)["text"]
 
     def close(self):
         process, self.process = self.process, None
@@ -213,7 +218,7 @@ class NativeRecognizer:
     def close(self):
         self._session = None
 
-    def transcribe(self, recording, language=""):
+    def transcribe(self, recording, language="", quality=False):
         from whisper_engine.parakeet import (
             _compact_digital_pauses, _split_at_pauses, _CHUNK_CONTEXT_SAMPLES,
             _CHUNK_OVERLAP_SAMPLES, _Segment,
@@ -221,8 +226,9 @@ class NativeRecognizer:
         session = self._session
         audio = _compact_digital_pauses(np.ascontiguousarray(recording, dtype=np.float32).reshape(-1))
         chunks = _split_at_pauses(audio)
+        hint = language if quality else None
         if len(chunks) == 1:
-            return [_Segment(session.transcribe(chunks[0]))]
+            return [_Segment(session.transcribe(chunks[0], quality=quality, language=hint))]
 
         texts = []
         offset = 0
@@ -235,7 +241,7 @@ class NativeRecognizer:
             trailing = _CHUNK_CONTEXT_SAMPLES if index == len(chunks) - 1 else 0
             if leading or trailing:
                 chunk = np.pad(chunk, (leading, trailing))
-            texts.append(session.transcribe(chunk).strip())
+            texts.append(session.transcribe(chunk, quality=quality, language=hint).strip())
             offset = core_end
         return [_Segment(_merge_overlapping_text(texts))]
 

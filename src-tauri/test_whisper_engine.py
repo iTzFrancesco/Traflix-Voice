@@ -2097,6 +2097,90 @@ class TestLocalSpeedRounds(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Local quality profile: manual file transcriptions trade decode time for text
+# ---------------------------------------------------------------------------
+class TestLocalQualityProfile(unittest.TestCase):
+    def _native_session(self, captured):
+        from whisper_engine import native_parakeet
+
+        session = native_parakeet.NativeSession.__new__(native_parakeet.NativeSession)
+        session.lock = threading.Lock()
+        session.process = MagicMock()
+        session.process.poll.return_value = None
+
+        def exchange(command, audio=None, timeout=60):
+            captured["command"] = command
+            return {"status": "result", "text": "ciao"}
+
+        session._exchange = exchange
+        return session
+
+    def test_quality_request_carries_the_accuracy_profile(self):
+        captured = {}
+        session = self._native_session(captured)
+        text = session.transcribe(np.zeros(1600, dtype=np.float32), quality=True, language="it")
+        self.assertEqual(text, "ciao")
+        self.assertEqual(captured["command"]["samples"], 1600)
+        self.assertIs(captured["command"]["quality"], True)
+        self.assertEqual(captured["command"]["language"], "it")
+
+    def test_dictation_request_keeps_the_fast_profile(self):
+        captured = {}
+        session = self._native_session(captured)
+        session.transcribe(np.zeros(1600, dtype=np.float32))
+        self.assertEqual(captured["command"], {"command": "transcribe", "samples": 1600})
+
+    def test_recognizer_forwards_quality_and_language_to_every_chunk(self):
+        from whisper_engine import native_parakeet
+
+        session = MagicMock()
+        session.transcribe.return_value = "ciao"
+        recognizer = native_parakeet.NativeRecognizer(session)
+        recording = np.zeros(SAMPLE_RATE * 5, dtype=np.float32)
+        recording[SAMPLE_RATE:SAMPLE_RATE * 4] = 0.1
+
+        segments = recognizer.transcribe(recording, language="it", quality=True)
+
+        self.assertEqual(segments[0].text, "ciao")
+        kwargs = session.transcribe.call_args.kwargs
+        self.assertIs(kwargs["quality"], True)
+        self.assertEqual(kwargs["language"], "it")
+
+    def test_recognizer_keeps_autodetect_for_dictation(self):
+        from whisper_engine import native_parakeet
+
+        session = MagicMock()
+        session.transcribe.return_value = "ciao"
+        recognizer = native_parakeet.NativeRecognizer(session)
+
+        recognizer.transcribe(np.full(SAMPLE_RATE, 0.1, dtype=np.float32), language="it")
+
+        kwargs = session.transcribe.call_args.kwargs
+        self.assertIs(kwargs["quality"], False)
+        self.assertIsNone(kwargs["language"])
+
+    def test_transcribe_local_forwards_the_quality_request(self):
+        model = MagicMock()
+        model.transcribe.return_value = [MagicMock(text="testo")]
+        recording = np.full(SAMPLE_RATE, 0.1, dtype=np.float32)
+        events = []
+
+        transcriber_module.transcribe_local(
+            model, recording, "it", 1.0, False, events.append, quality=True,
+        )
+
+        self.assertIs(model.transcribe.call_args.kwargs["quality"], True)
+        self.assertEqual(events[-1]["text"], "testo")
+
+    def test_quality_file_gets_a_length_scaled_inference_budget(self):
+        # Quality decoding is slower on purpose: a long file must not hit the
+        # dictation timeout that exists to unblock a waiting user.
+        self.assertEqual(transcriber_module.transcription_timeout(3.0), 60)
+        self.assertEqual(transcriber_module.transcription_timeout(600.0, quality=True), 3600)
+        self.assertEqual(transcriber_module.transcription_timeout(2.0, quality=True), 60)
+
+
+# ---------------------------------------------------------------------------
 # RAM release + backend probe (unload_model / check_backend IPC)
 # ---------------------------------------------------------------------------
 class TestRamReleaseAndBackendProbe(unittest.TestCase):
@@ -2367,8 +2451,10 @@ class TestAudioFileTranscription(unittest.TestCase):
         engine = self._make_engine()
         events = []
         engine.log = events.append
+        captured = {}
 
-        def emit_result(_recording, _model_size, _language, duration, log_func, **_kwargs):
+        def emit_result(_recording, _model_size, _language, duration, log_func, **kwargs):
+            captured.update(kwargs)
             log_func({"status": "result", "text": "ciao mondo", "duration": duration})
 
         with (
@@ -2386,6 +2472,8 @@ class TestAudioFileTranscription(unittest.TestCase):
         self.assertEqual(results[0]["text"], "ciao mondo")
         self.assertEqual(results[0]["request_id"], "r2")
         self.assertEqual(results[0]["provider"], "local")
+        # A manual file transcription must not reuse the dictation decode profile.
+        self.assertIs(captured["quality"], True)
         self.assertFalse(any(event.get("status") == "result" for event in events))
         self.assertTrue(any(event.get("status") == "file_processing" for event in events))
         self.assertFalse(engine._file_transcription_busy)

@@ -454,7 +454,7 @@ class WhisperEngine:
                                      speech_filter=speech_filter, speech_detector=self._detect_cloud_speech)
 
     def _transcribe_local(self, recording, model_size, language, recording_duration, log_func=None,
-                          local_model=None):
+                          local_model=None, quality=False):
         log = log_func or self.log
         model = local_model
         if model is None:
@@ -466,7 +466,7 @@ class WhisperEngine:
                 log({"status": "ready", "message": "Motore Whisper pronto."})
             return
         transcriber.transcribe_local(model, recording, language, recording_duration,
-                                     lambda: self._shutting_down, log)
+                                     lambda: self._shutting_down, log, quality=quality)
 
     def _process_recording(
         self,
@@ -690,9 +690,12 @@ class WhisperEngine:
     def transcribe_audio_file(self, data):
         """Transcribe PCM samples decoded by the WebView from a local audio file.
 
-        File transcriptions use the local recognizer and report through
-        `file_*` events: the normal `result` event would trigger clipboard
-        auto-paste and dictation stats, which make no sense here.
+        File transcriptions always run on the local recognizer in its accuracy
+        profile: a manual transcription can wait, so the helper decodes without
+        speculative drafts and returns punctuation, number formatting and the
+        hinted language. They report through `file_*` events: the normal
+        `result` event would trigger clipboard auto-paste and dictation stats,
+        which make no sense here.
         """
         import base64
 
@@ -805,7 +808,7 @@ class WhisperEngine:
                     file_log({"status": "error", "message": "Modello locale non disponibile."})
                     return
                 self._transcribe_local(recording, model_size, language, duration,
-                                       file_log, local_model=model)
+                                       file_log, local_model=model, quality=True)
             if not finished and not self._shutting_down:
                 raise RuntimeError("Trascrizione terminata senza risultato.")
         except Exception as e:

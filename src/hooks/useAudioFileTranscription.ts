@@ -4,6 +4,17 @@ const SAMPLE_RATE = 16000;
 const MAX_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_SAMPLES = SAMPLE_RATE * 600;
 const FILE_TIMEOUT_MS = 12 * 60 * 1000;
+const MAX_FILE_TIMEOUT_MS = 45 * 60 * 1000;
+
+/**
+ * Budget for one file transcription. The sidecar decodes files in the local
+ * accuracy profile, so a long recording needs a wait that grows with its audio
+ * instead of the fixed budget sized for a dictation clip.
+ */
+function fileTimeoutFor(samples: number): number {
+  const audioMs = (samples / SAMPLE_RATE) * 1000;
+  return Math.min(MAX_FILE_TIMEOUT_MS, Math.max(FILE_TIMEOUT_MS, audioMs * 8));
+}
 
 const HISTORY_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat("it-IT", {
   day: "2-digit",
@@ -250,7 +261,7 @@ export function useAudioFileTranscription({
         requestIdRef.current = null;
         setError("Trascrizione non completata. Controlla che il motore vocale sia disponibile.");
         setStatus("error");
-      }, FILE_TIMEOUT_MS);
+      }, fileTimeoutFor(pcm.length));
       await window.__TAURI__.core.invoke("send_to_python", {
         message: JSON.stringify({
           command: "transcribe_audio_file",
