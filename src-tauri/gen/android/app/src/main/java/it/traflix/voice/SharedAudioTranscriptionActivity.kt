@@ -35,9 +35,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Receives one shared audio file, transcribes it via Groq in a floating panel, copies the
- * transcript to the clipboard, then closes the whole task so repeated shares start fresh
- * instead of stacking overlay activities in the background.
+ * Receives one shared audio file, transcribes it via Groq in a floating panel, and copies the
+ * transcript to the clipboard while the panel keeps the text on screen. The panel stays open
+ * until the user closes it, and closing it removes the whole task so the Hub cannot linger in
+ * the background after a share.
  */
 class SharedAudioTranscriptionActivity : AppCompatActivity() {
   private var transcriptionJob: Job? = null
@@ -77,6 +78,11 @@ class SharedAudioTranscriptionActivity : AppCompatActivity() {
     groqAudioEndpoint?.shutdown()
     groqAudioEndpoint = null
     super.onDestroy()
+  }
+
+  @Deprecated("Deprecated in Java")
+  override fun onBackPressed() {
+    closePanel()
   }
 
   private fun configureSystemBars() {
@@ -160,7 +166,7 @@ class SharedAudioTranscriptionActivity : AppCompatActivity() {
       isClickable = true
       isFocusable = true
       background = roundedDrawable(COLOR_SURFACE_ALT, dp(99).toFloat())
-      setOnClickListener { finish() }
+      setOnClickListener { closePanel() }
     }
     row.addView(closeButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
       marginStart = dp(8)
@@ -374,7 +380,7 @@ class SharedAudioTranscriptionActivity : AppCompatActivity() {
         } catch (_: Exception) {
         }
         showTranscript(finalTranscript)
-        closeWithTranscript()
+        announceTranscriptReady()
       } catch (error: CancellationException) {
         throw error
       } catch (error: Exception) {
@@ -405,12 +411,15 @@ class SharedAudioTranscriptionActivity : AppCompatActivity() {
     Toast.makeText(this, "Trascrizione copiata", Toast.LENGTH_SHORT).show()
   }
 
-  private fun closeWithTranscript() {
+  private fun announceTranscriptReady() {
     if (finalTranscript.isBlank()) {
       Toast.makeText(this, "Trascrizione completata", Toast.LENGTH_SHORT).show()
     } else {
       copyTranscript()
     }
+  }
+
+  private fun closePanel() {
     finishAndRemoveTask()
   }
 
