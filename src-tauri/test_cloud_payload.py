@@ -338,9 +338,10 @@ class TestCloudPayload(unittest.TestCase):
             text = "ciao"
 
         class FakeModel:
-            def transcribe(self, recording, language=""):
+            def transcribe(self, recording, language="", quality=False):
                 seen["size"] = recording.size
                 seen["language"] = language
+                seen["quality"] = quality
                 return [FakeSegment()]
 
         events = []
@@ -356,6 +357,7 @@ class TestCloudPayload(unittest.TestCase):
         pad = int(SAMPLE_RATE * CLOUD_EDGE_PAD_SECONDS)
         self.assertEqual(seen["size"], 8000 + pad * 2)
         self.assertEqual(seen["language"], "it")
+        self.assertFalse(seen["quality"])
         self.assertEqual(events[-1]["text"], "ciao")
 
 
