@@ -36,9 +36,10 @@ import kotlinx.coroutines.withContext
 
 /**
  * Receives one shared audio file, transcribes it via Groq in a floating panel, and copies the
- * transcript to the clipboard while the panel keeps the text on screen. The panel stays open
- * until the user closes it, and closing it removes the whole task so the Hub cannot linger in
- * the background after a share.
+ * transcript to the clipboard while the panel keeps the text on screen. The panel and the task
+ * share one lifetime: while it is visible the text stays readable, and every path that takes it
+ * off screen -- the close button, back, an outside tap or the app being backgrounded -- removes
+ * the whole task so the Hub cannot keep running behind a dismissed panel.
  */
 class SharedAudioTranscriptionActivity : AppCompatActivity() {
   private var transcriptionJob: Job? = null
@@ -78,6 +79,14 @@ class SharedAudioTranscriptionActivity : AppCompatActivity() {
     groqAudioEndpoint?.shutdown()
     groqAudioEndpoint = null
     super.onDestroy()
+  }
+
+  override fun onStop() {
+    super.onStop()
+    // The panel is either on screen or gone. A tap on empty space, an OEM
+    // floating-window gesture or any other dismissal that skips closePanel()
+    // would otherwise hide the panel and leave the Hub alive behind it.
+    finishAndRemoveTask()
   }
 
   @Deprecated("Deprecated in Java")
