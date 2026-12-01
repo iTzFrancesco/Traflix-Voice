@@ -126,6 +126,11 @@ jobs:
       - run: npm ci
       - name: Initialize Android project
         run: npm exec tauri -- android init --ci --skip-targets-install
+      - name: Link the Tauri Android modules
+        # `android init` does not write the untracked tauri.settings.gradle that
+        # settings.gradle applies; only a full build does. Generate it so the JVM
+        # tests can resolve :app, :tauri-android and the vendored plugins.
+        run: node scripts/android-settings.mjs
       - name: Run Android JVM tests
         run: ./gradlew :app:testUniversalDebugUnitTest --console=plain
         working-directory: src-tauri/gen/android
