@@ -11,7 +11,7 @@ class VoiceRuntimeStateStore(context: Context) {
 
   fun set(state: MicIndicatorState, detail: String? = null) {
     preferences.edit()
-      .putString(STATE_KEY, stateValue(state))
+      .putString(STATE_KEY, runtimeStateValue(state))
       .putString(DETAIL_KEY, detail.orEmpty())
       .apply()
   }
@@ -25,18 +25,20 @@ class VoiceRuntimeStateStore(context: Context) {
     "detail" to (preferences.getString(DETAIL_KEY, "") ?: ""),
   )
 
-  private fun stateValue(state: MicIndicatorState): String = when (state) {
-    MicIndicatorState.IDLE -> "idle"
-    MicIndicatorState.STARTING -> "starting"
-    MicIndicatorState.RECORDING -> "listening"
-    MicIndicatorState.PROCESSING -> "processing"
-    MicIndicatorState.SUCCESS -> "result"
-    MicIndicatorState.ERROR -> "error"
-  }
-
   private companion object {
     const val PREFERENCES_NAME = "voice_runtime_state"
     const val STATE_KEY = "state"
     const val DETAIL_KEY = "detail"
   }
+}
+
+/** Maps a native indicator state to the string the Mobile Hub polls. */
+internal fun runtimeStateValue(state: MicIndicatorState): String = when (state) {
+  MicIndicatorState.IDLE -> "idle"
+  MicIndicatorState.STARTING -> "starting"
+  MicIndicatorState.RECORDING -> "listening"
+  MicIndicatorState.PROCESSING -> "processing"
+  MicIndicatorState.SUCCESS -> "result"
+  MicIndicatorState.WARNING -> "warning"
+  MicIndicatorState.ERROR -> "error"
 }
