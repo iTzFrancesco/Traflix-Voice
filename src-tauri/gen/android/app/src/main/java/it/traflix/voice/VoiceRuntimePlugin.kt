@@ -67,6 +67,9 @@ class VoiceRuntimePlugin(private val activity: Activity) : Plugin(activity) {
   private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var audioTranscriptionJob: Job? = null
   private var groqAudioEndpoint: GroqAudioTranscriptionEndpoint? = null
+  private val runtimeState by lazy { VoiceRuntimeStateStore(activity.applicationContext) }
+
+  private fun runtimeStateStore(): VoiceRuntimeStateStore = runtimeState
 
   override fun onDestroy(activity: AppCompatActivity) {
     audioScope.cancel()
@@ -255,7 +258,7 @@ class VoiceRuntimePlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun getRuntimeState(invoke: Invoke) {
-    invoke.resolveObject(VoiceRuntimeStateStore(activity).snapshot())
+    invoke.resolveObject(runtimeStateStore().snapshot())
   }
 
   @Command

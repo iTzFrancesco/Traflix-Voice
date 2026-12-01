@@ -60,16 +60,23 @@ class VoiceMetricsStore(context: Context) {
 
   private fun readObject(file: File): JSONObject {
     if (!file.exists()) return JSONObject()
-    return runCatching { JSONObject(file.readText()) }.getOrElse { JSONObject() }
+    return runCatching { JSONObject(file.readText()) }.getOrElse { error ->
+      // Keep the damaged file aside instead of silently overwriting it on the
+      // next write, so statistics can be inspected or recovered.
+      runCatching { file.renameTo(File(file.parentFile, "${file.name}.corrupt")) }
+      JSONObject()
+    }
   }
 
   private fun atomicWrite(file: File, value: JSONObject) {
     file.parentFile?.mkdirs()
     val temporary = File(file.parentFile, "${file.name}.tmp")
     temporary.writeText(value.toString())
-    if (!temporary.renameTo(file)) {
+    try {
+      VoiceDataFileLocks.replaceFileAtomically(temporary, file)
+    } catch (error: Exception) {
       temporary.delete()
-      throw IllegalStateException("Impossibile salvare le statistiche")
+      throw IllegalStateException("Impossibile salvare le statistiche", error)
     }
   }
 
