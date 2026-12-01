@@ -14,6 +14,6 @@ internal class VoiceCaptureTail {
   fun shouldCapture(nowMs: Long): Boolean = nowMs < stopAtMs.get()
 
   companion object {
-    const val TAIL_DURATION_MS = 220L
+    const val TAIL_DURATION_MS = 130L
   }
 }

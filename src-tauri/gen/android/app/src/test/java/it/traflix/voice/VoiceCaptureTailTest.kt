@@ -6,12 +6,12 @@ import org.junit.Test
 
 class VoiceCaptureTailTest {
   @Test
-  fun keepsCapturingFor220MillisecondsAfterStop() {
+  fun keepsCapturingForTheTailAfterStop() {
     val tail = VoiceCaptureTail()
     assertTrue(tail.shouldCapture(1_000L))
     assertTrue(tail.requestStop(1_000L))
-    assertTrue(tail.shouldCapture(1_219L))
-    assertFalse(tail.shouldCapture(1_220L))
+    assertTrue(tail.shouldCapture(1_000L + VoiceCaptureTail.TAIL_DURATION_MS - 1))
+    assertFalse(tail.shouldCapture(1_000L + VoiceCaptureTail.TAIL_DURATION_MS))
   }
 
   @Test
@@ -19,7 +19,7 @@ class VoiceCaptureTailTest {
     val tail = VoiceCaptureTail()
     tail.requestStop(1_000L)
     assertFalse(tail.requestStop(1_100L))
-    assertFalse(tail.shouldCapture(1_220L))
+    assertFalse(tail.shouldCapture(1_000L + VoiceCaptureTail.TAIL_DURATION_MS))
   }
 
   @Test
@@ -27,7 +27,7 @@ class VoiceCaptureTailTest {
     val first = VoiceCaptureTail()
     val second = VoiceCaptureTail()
     first.requestStop(1_000L)
-    assertFalse(first.shouldCapture(1_220L))
-    assertTrue(second.shouldCapture(1_220L))
+    assertFalse(first.shouldCapture(1_000L + VoiceCaptureTail.TAIL_DURATION_MS))
+    assertTrue(second.shouldCapture(1_000L + VoiceCaptureTail.TAIL_DURATION_MS))
   }
 }

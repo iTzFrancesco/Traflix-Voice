@@ -31,6 +31,12 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
   private val persistenceExecutor: ExecutorService = Executors.newSingleThreadExecutor {
     Thread(it, "traflix-voice-persistence").apply { isDaemon = true }
   }
+  private val audioExecutor: ExecutorService = Executors.newSingleThreadExecutor {
+    Thread(it, "traflix-voice-ime-audio").apply { isDaemon = true }
+  }
+  private val feedbackSounds = VoiceFeedbackSounds(this, TAG)
+  private var startSoundPlayed = false
+  private var stopSoundPlayed = false
   private lateinit var settingsStore: VoiceSettingsStore
   private lateinit var recorder: VoiceAudioRecorder
   private lateinit var cloudTranscriber: GroqCloudTranscriber
@@ -54,6 +60,7 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
     runtimeStateStore = VoiceRuntimeStateStore(this)
     runtimeStateStore.reset()
     removeRecordingNotification()
+    feedbackSounds.prepare()
   }
 
   override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
@@ -102,10 +109,6 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
   override fun onRecordingStartRequested() {
     if (recordingGeneration != null || transcriptionPending) return
     if (!VoiceOverlayVisibility.isDeviceAvailable(this)) return
-    if (currentEditorInfo == null || currentInputConnection == null) {
-      keyboardView?.setState(MicIndicatorState.ERROR, "Apri un campo di testo o il terminale")
-      return
-    }
     if (isSensitiveField()) {
       keyboardView?.setState(
         MicIndicatorState.ERROR,
@@ -113,7 +116,6 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
       )
       return
     }
-
     if (!hasMicrophonePermission()) {
       keyboardView?.setState(
         MicIndicatorState.ERROR,
@@ -123,20 +125,35 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
       return
     }
 
-    if (!startRecordingForeground()) {
-      keyboardView?.setState(
-        MicIndicatorState.ERROR,
-        "Impossibile avviare il servizio microfono",
-      )
-      return
-    }
-
-    recordingGeneration = editorGeneration
     keyboardView?.setState(MicIndicatorState.STARTING)
-    if (recorder.start()) {
-      keyboardView?.setState(MicIndicatorState.RECORDING)
-    } else {
-      stopRecordingForeground()
+    startSoundPlayed = false
+    stopSoundPlayed = false
+    playStartSound()
+    val scheduled = runCatching {
+      audioExecutor.execute {
+        val foreground = startRecordingForeground()
+        val started = foreground && recorder.start()
+        mainHandler.post {
+          if (!foreground) {
+            playStopSoundIfNeeded(force = true)
+            keyboardView?.setState(
+              MicIndicatorState.ERROR,
+              "Impossibile avviare il servizio microfono",
+            )
+            return@post
+          }
+          if (started) {
+            recordingGeneration = editorGeneration
+            keyboardView?.setState(MicIndicatorState.RECORDING)
+          } else {
+            stopRecordingForeground()
+            playStopSoundIfNeeded(force = true)
+          }        }
+      }
+    }.isSuccess
+    if (!scheduled) {
+      playStopSoundIfNeeded(force = true)
+      keyboardView?.setState(MicIndicatorState.ERROR, "Impossibile avviare il microfono")
     }
   }
 
@@ -144,7 +161,7 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
     if (recordingGeneration == null) return
     transcriptionPending = true
     keyboardView?.setState(MicIndicatorState.PROCESSING)
-    recorder.stop()
+    if (!recorder.stop()) playStopSoundIfNeeded()
   }
 
   override fun onSwitchKeyboardRequested() {
@@ -166,6 +183,7 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
 
   override fun onRecordingFinished(file: File, durationMs: Long) {
     stopRecordingForeground()
+    playStopSoundIfNeeded()
     if (!VoiceOverlayVisibility.isDeviceAvailable(this)) {
       file.delete()
       transcriptionPending = false
@@ -199,6 +217,7 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
   override fun onRecordingError(message: String) {
     cloudTranscriber.cancel()
     stopRecordingForeground()
+    playStopSoundIfNeeded(force = true)
     transcriptionPending = false
     recordingGeneration = null
     keyboardView?.setState(MicIndicatorState.ERROR, message)
@@ -214,6 +233,8 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
     cloudTranscriber.shutdown()
     runtimeStateStore.reset()
     persistenceExecutor.shutdown()
+    audioExecutor.shutdownNow()
+    feedbackSounds.release()
     mainHandler.removeCallbacksAndMessages(null)
     keyboardView = null
     super.onDestroy()
@@ -304,6 +325,19 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
         recoverableText = text,
       )
     }
+  }
+
+  private fun playStartSound() {
+    startSoundPlayed = true
+    stopSoundPlayed = false
+    feedbackSounds.playStart()
+  }
+
+  private fun playStopSoundIfNeeded(force: Boolean = false) {
+    if (stopSoundPlayed) return
+    if (!force && !startSoundPlayed && recordingGeneration == null) return
+    stopSoundPlayed = true
+    feedbackSounds.playStop()
   }
 
   private fun isSensitiveField(): Boolean {
