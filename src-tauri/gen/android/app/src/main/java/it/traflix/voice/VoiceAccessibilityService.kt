@@ -106,7 +106,9 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
   private var notificationChannelReady = false
   private var startSoundPlayed = false
   private var stopSoundPlayed = false
-  private val feedbackSounds = VoiceFeedbackSounds(this, TAG)
+  private val feedbackSounds: VoiceFeedbackSounds by lazy {
+    VoiceFeedbackSounds(this, TAG)
+  }
   private var recordingStartPending = false
   private var recordingTargetless = false
 

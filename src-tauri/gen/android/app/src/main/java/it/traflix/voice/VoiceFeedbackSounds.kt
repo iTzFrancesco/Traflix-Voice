@@ -9,8 +9,7 @@ import android.util.Log
  * Short start/stop cues shared by the accessibility overlay and the keyboard,
  * so both paths emit the same feedback at the same moment of the state change.
  */
-internal class VoiceFeedbackSounds(context: Context, private val tag: String) {
-  private val appContext = context.applicationContext
+internal class VoiceFeedbackSounds(private val context: Context, private val tag: String) {
   private val lock = Any()
   private val loaded = mutableSetOf<Int>()
   private var pool: SoundPool? = null
@@ -20,6 +19,9 @@ internal class VoiceFeedbackSounds(context: Context, private val tag: String) {
   fun prepare() {
     release()
     runCatching {
+      // Resolve the application context only here, never in a field initializer:
+      // a Service can be constructed before Android attaches its base context.
+      val appContext = context.applicationContext
       val soundPool = SoundPool.Builder()
         .setMaxStreams(MAX_STREAMS)
         .setAudioAttributes(

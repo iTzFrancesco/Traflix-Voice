@@ -34,7 +34,9 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
   private val audioExecutor: ExecutorService = Executors.newSingleThreadExecutor {
     Thread(it, "traflix-voice-ime-audio").apply { isDaemon = true }
   }
-  private val feedbackSounds = VoiceFeedbackSounds(this, TAG)
+  private val feedbackSounds: VoiceFeedbackSounds by lazy {
+    VoiceFeedbackSounds(this, TAG)
+  }
   private var startSoundPlayed = false
   private var stopSoundPlayed = false
   private lateinit var settingsStore: VoiceSettingsStore
