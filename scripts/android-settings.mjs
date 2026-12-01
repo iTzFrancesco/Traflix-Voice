@@ -21,14 +21,18 @@ function tauriCrateDir() {
   const version = match[1];
 
   const cargoHome = process.env.CARGO_HOME ?? join(homedir(), ".cargo");
-  const registry = join(cargoHome, "registry", "src");
-  if (!existsSync(registry)) throw new Error(`Cargo registry not found at ${registry}`);
-
-  for (const registryName of readdirSync(registry)) {
-    const candidate = join(registry, registryName, `tauri-${version}`, "mobile", "android");
-    if (existsSync(candidate)) return candidate;
+  const registries = [
+    join(cargoHome, "registry", "src"),
+    join(repoRoot, "src-tauri", "target", "registry", "src"),
+  ];
+  for (const registry of registries) {
+    if (!existsSync(registry)) continue;
+    for (const registryName of readdirSync(registry)) {
+      const candidate = join(registry, registryName, `tauri-${version}`, "mobile", "android");
+      if (existsSync(candidate)) return candidate;
+    }
   }
-  throw new Error(`tauri-${version} source not found under ${registry}`);
+  throw new Error(`tauri-${version} source not found under ${registries.join(", ")}`);
 }
 
 function gradlePath(path) {

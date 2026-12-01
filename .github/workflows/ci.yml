@@ -124,6 +124,10 @@ jobs:
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
       - run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch the Tauri sources
+        run: cargo fetch --locked
+        working-directory: src-tauri
       - name: Initialize Android project
         run: npm exec tauri -- android init --ci --skip-targets-install
       - name: Link the Tauri Android modules
