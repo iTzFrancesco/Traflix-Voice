@@ -421,6 +421,38 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
     }
   }
 
+  /**
+   * A dictation can start with no text target and the user may open a field
+   * while speaking. Adopt whatever is focused now instead of leaving the text
+   * only in the clipboard.
+   */
+  private fun adoptLateRecordingTarget(): Boolean {
+    val imeTarget = VoiceInputMethodService.captureTranscriptTarget(null)
+    if (imeTarget != null) {
+      clearRecordingEditor()
+      recordingImeTarget = imeTarget
+      recordingEditorKey = "ime"
+      recordingEditorPackage = null
+      recordingEditorViewId = null
+      recordingEditorClassName = null
+      recordingEditorBounds = null
+      recordingTargetless = false
+      return true
+    }
+    if (!refreshFocusedInputTargetFromActiveWindow()) return false
+    recordingEditorPackage = focusedPackage
+    recordingEditorViewId = focusedEditorViewId
+    recordingEditorClassName = focusedEditorClassName
+    recordingEditorBounds = focusedEditorBounds?.let(::Rect)
+    recordingEditorKey = listOf(focusedPackage, focusedEditorViewId, focusedEditorClassName)
+      .joinToString("|")
+    recordingImeTarget = null
+    clearRecordingEditor()
+    recordingEditor = focusedEditor?.let { AccessibilityNodeInfo.obtain(it) }
+    recordingTargetless = false
+    return true
+  }
+
   private fun prewarmCloudTranscription() {
     if (cloudPrewarmed) return
     cloudPrewarmed = true
@@ -500,6 +532,9 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
             persistTranscript(text, durationMs)
             suspendForLockedDevice()
             return
+          }
+          if (recordingTargetless && adoptLateRecordingTarget()) {
+            Log.i(TAG, "recording adopted a text target opened during dictation")
           }
           val insertionResult = if (recordingTargetless) {
             clearFocusedEditor()

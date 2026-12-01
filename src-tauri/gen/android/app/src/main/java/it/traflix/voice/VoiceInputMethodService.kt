@@ -49,6 +49,7 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
   private var currentEditorInfo: EditorInfo? = null
   private var editorGeneration = 0L
   private var recordingGeneration: Long? = null
+  private var recordingWithoutEditor = false
   private var transcriptionPending = false
   private var recordingForegroundActive = false
 
@@ -145,6 +146,7 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
             return@post
           }
           if (started) {
+            recordingWithoutEditor = currentEditorInfo == null || currentInputConnection == null
             recordingGeneration = editorGeneration
             keyboardView?.setState(MicIndicatorState.RECORDING)
           } else {
@@ -277,6 +279,12 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
 
   private fun commitIfEditorStillCurrent(text: String) {
     val targetGeneration = recordingGeneration
+    // The dictation may have started with no editor open; if the user opened a
+    // field while speaking, that field is the intended destination.
+    val adoptCurrentEditor = recordingWithoutEditor &&
+      currentEditorInfo != null &&
+      currentInputConnection != null
+    recordingWithoutEditor = false
     if (!VoiceOverlayVisibility.isDeviceAvailable(this) || isSensitiveField()) {
       recordingGeneration = null
       keyboardView?.setState(
@@ -286,7 +294,9 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
       return
     }
 
-    if (targetGeneration == null || targetGeneration != editorGeneration) {
+    if (!adoptCurrentEditor &&
+      (targetGeneration == null || targetGeneration != editorGeneration)
+    ) {
       recordingGeneration = null
       keyboardView?.setState(
         MicIndicatorState.ERROR,
