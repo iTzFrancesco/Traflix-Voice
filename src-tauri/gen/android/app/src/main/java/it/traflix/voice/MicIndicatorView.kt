@@ -40,11 +40,16 @@ class MicIndicatorView @JvmOverloads constructor(
   private var transitionFromColor = Color.rgb(24, 24, 30)
   private var transitionToColor = Color.rgb(24, 24, 30)
   private var visualScale = 1f
+  private var animated = true
+  private var lastFrameAt = 0L
 
   private val animationTick = object : Runnable {
     override fun run() {
-      val animatedState = isAnimatedState(indicatorState)
-      if (animatedState) animationPhase += 0.11f
+      val now = android.os.SystemClock.uptimeMillis()
+      val delta = if (lastFrameAt == 0L) 16L else (now - lastFrameAt).coerceIn(0L, 64L)
+      lastFrameAt = now
+      val animatedState = isAnimatedState(indicatorState) && animated
+      if (animatedState) animationPhase += delta / FRAME_ANIMATION_STEP_MS
 
       val volumeDelta = targetVolume - smoothedVolume
       if (indicatorState == MicIndicatorState.RECORDING) {
@@ -56,14 +61,25 @@ class MicIndicatorView @JvmOverloads constructor(
         if (smoothedVolume < 0.003f) smoothedVolume = 0f
       }
 
+      // Advance the colour transition per elapsed time, so a slow device does
+      // not make the state change look sluggish (frame counting used to).
       if (transitionProgress < 1f) {
-        transitionProgress = (transitionProgress + 0.16f).coerceAtMost(1f)
+        transitionProgress = if (animated) {
+          (transitionProgress + delta.toFloat() / VoiceFeedbackTiming.COLOR_TRANSITION_MS)
+            .coerceAtMost(1f)
+        } else {
+          1f
+        }
       }
       if (visualScale < 1f) {
-        visualScale = (visualScale + 0.16f).coerceAtMost(1f)
+        visualScale = if (animated) {
+          (visualScale + delta.toFloat() / VoiceFeedbackTiming.PRESS_RELEASE_MS).coerceAtMost(1f)
+        } else {
+          1f
+        }
       }
       invalidate()
-      if (animatedState || transitionProgress < 1f || visualScale < 1f ||
+      if (animatedState || (animated && (transitionProgress < 1f || visualScale < 1f)) ||
         abs(targetVolume - smoothedVolume) >= 0.003f
       ) {
         postOnAnimation(this)
@@ -102,11 +118,24 @@ class MicIndicatorView @JvmOverloads constructor(
       MicIndicatorState.RECORDING -> "Registrazione in corso, indicatore voce in tempo reale"
       MicIndicatorState.PROCESSING -> "Trascrizione in corso"
       MicIndicatorState.SUCCESS -> "Trascrizione completata"
+      MicIndicatorState.WARNING -> "Testo salvato, nessuna casella di testo"
       MicIndicatorState.ERROR -> "Errore trascrizione"
     }
     removeCallbacks(animationTick)
+    lastFrameAt = 0L
     postOnAnimation(animationTick)
     invalidate()
+  }
+
+  /** Disables decorative motion (recording pulse, colour blends) for reduced-motion users. */
+  fun setAnimationsEnabled(value: Boolean) {
+    if (animated == value) return
+    animated = value
+    if (!value) {
+      transitionProgress = 1f
+      visualScale = 1f
+      invalidate()
+    }
   }
 
   fun setVolume(value: Float) {
@@ -136,6 +165,7 @@ class MicIndicatorView @JvmOverloads constructor(
         MicIndicatorState.STARTING,
         MicIndicatorState.PROCESSING -> drawProgress(canvas, width / 2f, centerY)
         MicIndicatorState.SUCCESS -> drawCheck(canvas, width / 2f, centerY)
+        MicIndicatorState.WARNING -> drawWarning(canvas, width / 2f, centerY)
         MicIndicatorState.ERROR -> drawError(canvas, width / 2f, centerY)
         MicIndicatorState.IDLE -> drawMicrophone(canvas, width / 2f, centerY)
         MicIndicatorState.RECORDING -> drawWaveform(canvas, width / 2f, centerY)
@@ -160,6 +190,8 @@ class MicIndicatorView @JvmOverloads constructor(
       drawProgress(canvas, width - dp(28f), centerY)
     } else if (indicatorState == MicIndicatorState.SUCCESS) {
       drawCheck(canvas, width - dp(28f), centerY)
+    } else if (indicatorState == MicIndicatorState.WARNING) {
+      drawWarning(canvas, width - dp(28f), centerY)
     } else if (indicatorState == MicIndicatorState.ERROR) {
       drawError(canvas, width - dp(28f), centerY)
     }
@@ -239,6 +271,16 @@ class MicIndicatorView @JvmOverloads constructor(
     foregroundPaint.style = Paint.Style.FILL
   }
 
+  private fun drawWarning(canvas: Canvas, centerX: Float, centerY: Float) {
+    foregroundPaint.color = Color.WHITE
+    foregroundPaint.style = Paint.Style.STROKE
+    foregroundPaint.strokeWidth = dp(3f)
+    foregroundPaint.strokeCap = Paint.Cap.ROUND
+    canvas.drawLine(centerX, centerY - dp(9f), centerX, centerY + dp(1f), foregroundPaint)
+    canvas.drawPoint(centerX, centerY + dp(7f), foregroundPaint)
+    foregroundPaint.style = Paint.Style.FILL
+  }
+
   private fun drawError(canvas: Canvas, centerX: Float, centerY: Float) {
     foregroundPaint.color = Color.WHITE
     foregroundPaint.style = Paint.Style.STROKE
@@ -261,6 +303,7 @@ class MicIndicatorView @JvmOverloads constructor(
     MicIndicatorState.RECORDING -> Color.rgb(154, 54, 70)
     MicIndicatorState.PROCESSING -> Color.rgb(80, 70, 142)
     MicIndicatorState.SUCCESS -> Color.rgb(45, 126, 87)
+    MicIndicatorState.WARNING -> Color.rgb(140, 106, 40)
     MicIndicatorState.ERROR -> Color.rgb(150, 73, 52)
   }
 
@@ -295,6 +338,7 @@ class MicIndicatorView @JvmOverloads constructor(
     MicIndicatorState.RECORDING -> "Registrazione"
     MicIndicatorState.PROCESSING -> "Trascrizione"
     MicIndicatorState.SUCCESS -> "Inserito"
+    MicIndicatorState.WARNING -> "Salvato"
     MicIndicatorState.ERROR -> "Riprova"
   }
 
@@ -304,5 +348,7 @@ class MicIndicatorView @JvmOverloads constructor(
     const val METER_FLOOR_DB = -52f
     const val METER_CEILING_DB = -9f
     const val MIN_RMS = 0.0001f
+    /** Milliseconds of animation time per frame-like step of the recording pulse. */
+    const val FRAME_ANIMATION_STEP_MS = 150f
   }
 }

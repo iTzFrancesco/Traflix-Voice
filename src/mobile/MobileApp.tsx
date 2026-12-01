@@ -19,7 +19,7 @@ const RESUME_UPDATE_CHECK_INTERVAL_MS = 60_000;
 const MOBILE_SETTINGS_TIMEOUT_MS = 5_000;
 const MOBILE_DATA_TIMEOUT_MS = 2_000;
 const RUNTIME_STATUS_IDLE_POLL_INTERVAL_MS = 3_000;
-const RUNTIME_STATUS_ACTIVE_POLL_INTERVAL_MS = 250;
+const RUNTIME_STATUS_ACTIVE_POLL_INTERVAL_MS = 500;
 const RUNTIME_STATUS_FEEDBACK_POLL_INTERVAL_MS = 1_000;
 const MOBILE_RUNTIME_STATES = new Set([
   "idle",
@@ -28,11 +28,12 @@ const MOBILE_RUNTIME_STATES = new Set([
   "processing",
   "ready",
   "result",
+  "warning",
   "error",
   "rate_limit",
 ]);
 const ACTIVE_RUNTIME_STATES = new Set(["starting", "listening", "processing"]);
-const FEEDBACK_RUNTIME_STATES = new Set(["result", "error", "rate_limit"]);
+const FEEDBACK_RUNTIME_STATES = new Set(["result", "warning", "error", "rate_limit"]);
 
 type MobileStartupState = "loading" | "ready" | "error";
 type MobileNativeSettings = {

@@ -25,7 +25,6 @@ class VoiceOverlayView(
 
   private val indicator = MicIndicatorView(context)
   private val copyButton = Button(context)
-  private val runtimeStateStore = VoiceRuntimeStateStore(context)
   private var recordingMode = RecordingMode.TOGGLE
   private var indicatorState = MicIndicatorState.IDLE
   private var recoverableText: String? = null
@@ -34,7 +33,8 @@ class VoiceOverlayView(
   private var holdStarted = false
   private val transientStateReset = Runnable {
     if (recoverableText == null &&
-      (indicatorState == MicIndicatorState.SUCCESS || indicatorState == MicIndicatorState.ERROR)
+      (indicatorState == MicIndicatorState.SUCCESS || indicatorState == MicIndicatorState.WARNING ||
+        indicatorState == MicIndicatorState.ERROR)
     ) {
       listener.onResetRequested()
     }
@@ -91,7 +91,6 @@ class VoiceOverlayView(
       indicator.visibility = android.view.View.VISIBLE
       indicator.setIndicatorState(state)
     }
-    runtimeStateStore.set(state, detail)
     indicator.contentDescription = when (state) {
       MicIndicatorState.IDLE -> "Avvia dettatura. Trascina per spostare il widget."
       MicIndicatorState.RECORDING -> "Interrompi dettatura"
@@ -99,12 +98,14 @@ class VoiceOverlayView(
         MicIndicatorState.STARTING -> "Avvio del microfono"
         MicIndicatorState.PROCESSING -> "Trascrizione in corso"
         MicIndicatorState.SUCCESS -> "Trascrizione inviata"
+        MicIndicatorState.WARNING -> "Testo salvato, nessuna casella di testo"
         MicIndicatorState.ERROR -> "Errore di trascrizione. Tocca per riprovare."
         else -> "Avvia dettatura"
       }
     }
-    if (state == MicIndicatorState.SUCCESS || state == MicIndicatorState.ERROR) {
-      postDelayed(transientStateReset, TRANSIENT_STATE_DURATION_MS)
+    val transientDuration = VoiceFeedbackTiming.transientDurationMs(state)
+    if (transientDuration != null) {
+      postDelayed(transientStateReset, transientDuration)
     }
   }
 
@@ -162,19 +163,21 @@ class VoiceOverlayView(
 
   private fun activateControl() {
     if (canStop()) listener.onRecordingStopRequested()
-    else if (isDismissibleState()) listener.onResetRequested()
     else if (canStart()) listener.onRecordingStartRequested()
+    else if (isDismissibleState()) {
+      // A tap on the short confirmation should start the next dictation right
+      // away instead of only dismissing the state.
+      removeCallbacks(transientStateReset)
+      listener.onRecordingStartRequested()
+    }
   }
 
   private fun canStart(): Boolean = indicatorState == MicIndicatorState.IDLE
 
   private fun isDismissibleState(): Boolean = indicatorState == MicIndicatorState.SUCCESS ||
+    indicatorState == MicIndicatorState.WARNING ||
     indicatorState == MicIndicatorState.ERROR
 
   private fun canStop(): Boolean = indicatorState == MicIndicatorState.STARTING ||
     indicatorState == MicIndicatorState.RECORDING
-
-  private companion object {
-    const val TRANSIENT_STATE_DURATION_MS = 1_800L
-  }
 }

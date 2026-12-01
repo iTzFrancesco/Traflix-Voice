@@ -24,12 +24,12 @@ class VoiceKeyboardView(
   private val indicator = MicIndicatorView(context)
   private val status = TextView(context)
   private val copyButton = Button(context)
-  private val runtimeStateStore = VoiceRuntimeStateStore(context)
   private var indicatorState = MicIndicatorState.IDLE
   private var recoverableText: String? = null
   private val transientStateReset = Runnable {
     if (recoverableText == null &&
-      (indicatorState == MicIndicatorState.SUCCESS || indicatorState == MicIndicatorState.ERROR)
+      (indicatorState == MicIndicatorState.SUCCESS || indicatorState == MicIndicatorState.WARNING ||
+        indicatorState == MicIndicatorState.ERROR)
     ) {
       setState(MicIndicatorState.IDLE)
     }
@@ -107,15 +107,15 @@ class VoiceKeyboardView(
     indicatorState = state
     this.recoverableText = recoverableText
     copyButton.visibility = if (recoverableText.isNullOrEmpty()) View.GONE else View.VISIBLE
-    runtimeStateStore.set(state, detail)
     indicator.setIndicatorState(state)
     if (detail != null) {
       status.text = detail
     } else {
       refreshMode()
     }
-    if (state == MicIndicatorState.SUCCESS || state == MicIndicatorState.ERROR) {
-      postDelayed(transientStateReset, TRANSIENT_STATE_DURATION_MS)
+    val transientDuration = VoiceFeedbackTiming.transientDurationMs(state)
+    if (transientDuration != null) {
+      postDelayed(transientStateReset, transientDuration)
     }
   }
 
@@ -156,6 +156,7 @@ class VoiceKeyboardView(
 
   private fun canStart(): Boolean = indicatorState == MicIndicatorState.IDLE ||
     indicatorState == MicIndicatorState.SUCCESS ||
+    indicatorState == MicIndicatorState.WARNING ||
     indicatorState == MicIndicatorState.ERROR
 
   private fun canStop(): Boolean = indicatorState == MicIndicatorState.STARTING ||
@@ -163,8 +164,4 @@ class VoiceKeyboardView(
 
   private fun dp(value: Int): Int =
     (value * resources.displayMetrics.density).roundToInt()
-
-  private companion object {
-    const val TRANSIENT_STATE_DURATION_MS = 1_800L
-  }
 }
