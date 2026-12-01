@@ -15,10 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Rect
-import android.media.AudioAttributes
 import android.media.AudioManager
-import android.media.MediaPlayer
-import android.media.SoundPool
 import android.net.Uri
 import android.os.Bundle
 import android.os.Build
@@ -51,6 +48,11 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
   private val persistenceExecutor: ExecutorService = Executors.newSingleThreadExecutor {
     Thread(it, "traflix-voice-persistence").apply { isDaemon = true }
   }
+  private val audioExecutor: ExecutorService = Executors.newSingleThreadExecutor {
+    Thread(it, "traflix-voice-start").apply { isDaemon = true }
+  }
+  /** Prefetched HTTP connection so the first transcription skips DNS, TCP and TLS setup. */
+  private var cloudPrewarmed = false
   private val overlayRefreshRunnable = Runnable { refreshOverlay() }
   private var screenReceiverRegistered = false
   private val screenReceiver = object : BroadcastReceiver() {
@@ -100,13 +102,13 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
   private var accessibilityEditorInfo: EditorInfo? = null
   private var accessibilityEditorGeneration = 0L
   private var recordingForegroundActive = false
-  private var feedbackSoundPool: SoundPool? = null
-  private var feedbackFallbackPlayer: MediaPlayer? = null
-  private val feedbackSoundLock = Any()
-  private val loadedFeedbackSounds = mutableSetOf<Int>()
-  private var startSoundId = 0
-  private var stopSoundId = 0
+  private var cachedContentIntent: PendingIntent? = null
+  private var notificationChannelReady = false
+  private var startSoundPlayed = false
   private var stopSoundPlayed = false
+  private val feedbackSounds = VoiceFeedbackSounds(this, TAG)
+  private var recordingStartPending = false
+  private var recordingTargetless = false
 
   private enum class TranscriptionInsertResult {
     INSERTED,
@@ -118,11 +120,10 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
       suspendForLockedDevice()
       return
     }
-    if (focusedEditorSensitive || hasSensitiveImeEditor()) {
+    if (hasSensitiveContext()) {
       setOverlayState(MicIndicatorState.ERROR, "Campo protetto · testo salvato in Cronologia")
       return
     }
-
     runCatching {
       getSystemService(ClipboardManager::class.java)
         .setPrimaryClip(ClipData.newPlainText("Traflix Voice", text))
@@ -299,6 +300,7 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
     if (::cloudTranscriber.isInitialized) cloudTranscriber.shutdown()
     if (::runtimeStateStore.isInitialized) runtimeStateStore.reset()
     persistenceExecutor.shutdown()
+    audioExecutor.shutdownNow()
     releaseFeedbackSounds()
     if (screenReceiverRegistered) {
       unregisterReceiver(screenReceiver)
@@ -316,28 +318,59 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
       suspendForLockedDevice()
       return
     }
-    if (recordingEditorKey != null || recordingForegroundActive) return
+    if (recordingEditorKey != null || recordingForegroundActive || recordingStartPending) return
     flushPendingOverlayMove()
+    // Show the pending state before the blocking lookups below, so the tap feels instant.
+    setOverlayState(MicIndicatorState.STARTING)
+    startSoundPlayed = false
+    stopSoundPlayed = false
+    playStartSound()
     val imeTarget = VoiceInputMethodService.captureTranscriptTarget(lastApplicationPackage)
       ?: captureAccessibilityTranscriptTarget()
-    if (!hasFocusedInputTarget() && !refreshFocusedInputTargetFromActiveWindow() && imeTarget == null) {
-      setOverlayState(MicIndicatorState.ERROR, "Apri un campo di testo. Per i terminali usa la tastiera Traflix Voice.")
+    beginRecording(imeTarget)
+  }
+
+  /** Resolves the text target and starts the microphone; the heavy audio start runs off-main. */
+  private fun beginRecording(imeTarget: VoiceTranscriptTarget?) {
+    recordingStartPending = true
+    finishRecordingStart(imeTarget)
+    recordingStartPending = false
+  }
+
+  private fun finishRecordingStart(imeTarget: VoiceTranscriptTarget?) {
+    if (!isDeviceAvailable()) {
+      suspendForLockedDevice()
       return
     }
-    if (focusedEditorSensitive || hasSensitiveImeEditor()) {
+    if (recordingEditorKey != null || recordingForegroundActive) return
+    val resolvedFromWindow = if (!hasFocusedInputTarget()) {
+      refreshFocusedInputTargetFromActiveWindow()
+    } else {
+      false
+    }
+    val sensitive = focusedEditorSensitive || hasSensitiveImeEditor()
+    if (sensitive) {
       clearFocusedEditor()
+      playStopSoundIfNeeded(force = true)
       setOverlayState(MicIndicatorState.ERROR, "Campo protetto")
       return
     }
     if (!hasMicrophonePermission()) {
       clearFocusedEditor()
+      playStopSoundIfNeeded(force = true)
       setOverlayState(MicIndicatorState.ERROR, "Abilita il microfono nel Mobile Hub")
       openAppSettings()
       return
     }
-
-    recordingEditorKey = listOf(focusedPackage, focusedEditorViewId, focusedEditorClassName)
-      .joinToString("|")
+    // A missing text target no longer blocks dictation: the transcript is saved
+    // to history and copied to the clipboard, then reported when the stop tap arrives.
+    val hasTarget = hasFocusedInputTarget() || imeTarget != null || resolvedFromWindow
+    recordingTargetless = !hasTarget
+    recordingEditorKey = if (hasTarget) {
+      listOf(focusedPackage, focusedEditorViewId, focusedEditorClassName).joinToString("|")
+    } else {
+      TARGETLESS_RECORDING_KEY
+    }
     recordingEditorPackage = focusedPackage
     recordingEditorViewId = focusedEditorViewId
     recordingEditorClassName = focusedEditorClassName
@@ -352,23 +385,46 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
         "class=${recordingEditorClassName} viewId=${recordingEditorViewId} " +
         "bounds=${recordingEditorBounds}",
     )
-    if (!startRecordingForeground()) {
+    val foregroundStarted = runCatching {
+      audioExecutor.submit(java.util.concurrent.Callable { startRecordingForeground() }).get()
+    }.getOrDefault(false)
+    if (!foregroundStarted) {
       clearRecordingEditor()
       recordingEditorKey = null
+      playStopSoundIfNeeded(force = true)
       setOverlayState(MicIndicatorState.ERROR, "Impossibile avviare il microfono")
       return
     }
 
-    setOverlayState(MicIndicatorState.STARTING)
-    if (!recorder.start()) {
+    // AudioRecord initialisation costs 150-600 ms on entry-level hardware and
+    // must not run on the main thread; the overlay already shows "starting".
+    // The recorder reports its own failures through its main-thread listener,
+    // so a false return only needs the local state cleared here.
+    val started = runCatching {
+      audioExecutor.submit(java.util.concurrent.Callable { recorder.start() }).get()
+    }.getOrDefault(false)
+    if (!started) {
       stopRecordingForeground()
       clearRecordingEditor()
       recordingEditorKey = null
+      playStopSoundIfNeeded(force = true)
+      if (overlayState == MicIndicatorState.STARTING) {
+        setOverlayState(MicIndicatorState.ERROR, "Impossibile avviare la registrazione")
+      }
     } else {
       stopSoundPlayed = false
       setOverlayState(MicIndicatorState.RECORDING)
-      playStartSound()
+      prewarmCloudTranscription()
       Log.i(TAG, "recording started for focused editor")
+    }
+  }
+
+  private fun prewarmCloudTranscription() {
+    if (cloudPrewarmed) return
+    cloudPrewarmed = true
+    persistenceExecutor.execute {
+      runCatching { GroqCloudPrewarm.warmUp() }
+        .onFailure { Log.d(TAG, "cloud prewarm skipped", it) }
     }
   }
 
@@ -376,7 +432,7 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
     if (recordingEditorKey == null) return
     Log.d(TAG, "recording stop requested")
     setOverlayState(MicIndicatorState.PROCESSING)
-    recorder.stop()
+    if (!recorder.stop()) playStopSoundIfNeeded()
   }
 
   override fun onOverlayMoved(deltaX: Int, deltaY: Int) {
@@ -443,26 +499,42 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
             suspendForLockedDevice()
             return
           }
-          val insertionResult = runCatching { insertIntoFocusedEditor(text) }.getOrElse {
-            Log.w(TAG, "transcription insertion failed: ${it.javaClass.simpleName}")
+          val insertionResult = if (recordingTargetless) {
             clearFocusedEditor()
-            clearRecordingEditor()
             TranscriptionInsertResult.FAILED
+          } else {
+            runCatching { insertIntoFocusedEditor(text) }.getOrElse {
+              Log.w(TAG, "transcription insertion failed: ${it.javaClass.simpleName}")
+              clearFocusedEditor()
+              clearRecordingEditor()
+              TranscriptionInsertResult.FAILED
+            }
           }
-          Log.i(TAG, "transcription insert result=$insertionResult")
+          Log.i(TAG, "transcription insert result=$insertionResult targetless=$recordingTargetless")
           persistTranscript(text, durationMs)
           if (insertionResult == TranscriptionInsertResult.INSERTED) {
             recordingEditorKey = null
+            recordingTargetless = false
             setOverlayState(MicIndicatorState.SUCCESS, "Testo inviato all'app")
           } else {
+            val targetless = recordingTargetless
+            recordingTargetless = false
             clearRecordingEditor()
             recordingEditorKey = null
-            setOverlayState(
-              MicIndicatorState.ERROR,
-              "Inserimento non riuscito. Copia il testo o usa la tastiera Traflix Voice.",
-              text,
-              true,
+            val outcome = VoiceInsertDecision.resolve(
+              targetless = targetless,
+              inserted = false,
+              sensitive = !targetless && hasSensitiveContext(),
             )
+            val copied = VoiceInsertDecision.copiesToClipboard(outcome) &&
+              copyToClipboardSilently(text)
+            val message = VoiceInsertDecision.recoveryMessage(outcome, copied)
+            val state = if (outcome == VoiceInsertOutcome.SENSITIVE) {
+              MicIndicatorState.ERROR
+            } else {
+              MicIndicatorState.WARNING
+            }
+            setOverlayState(state, message, if (copied) text else null, copied)
           }
         }
 
@@ -479,15 +551,26 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
 
   override fun onRecordingError(message: String) {
     Log.e(TAG, "recording error: $message")
-    playStopSoundIfNeeded()
     stopRecordingForeground()
     clearRecordingEditor()
     recordingEditorKey = null
+    playStopSoundIfNeeded(force = true)
     setOverlayState(MicIndicatorState.ERROR, message)
   }
 
-  private fun persistTranscript(text: String, durationMs: Long) {
-    runCatching {
+  private fun hasSensitiveContext(): Boolean = focusedEditorSensitive || hasSensitiveImeEditor()
+
+  /** Writes the fallback transcript to the clipboard without extra toasts or clipboard restore. */
+  private fun copyToClipboardSilently(text: String): Boolean = runCatching {
+    getSystemService(ClipboardManager::class.java)
+      .setPrimaryClip(ClipData.newPlainText("Traflix Voice", text))
+    true
+  }.getOrElse {
+    Log.w(TAG, "unable to copy fallback transcript", it)
+    false
+  }
+
+  private fun persistTranscript(text: String, durationMs: Long) {    runCatching {
       persistenceExecutor.execute {
         runCatching { historyStore.append(text) }
           .onFailure { Log.w(TAG, "unable to persist transcription history", it) }
@@ -835,7 +918,9 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
     val exposesPasteAction = editor.actionList.any { action ->
       action.id == AccessibilityNodeInfo.ACTION_PASTE
     }
+    val pasteStartedAt = android.os.SystemClock.elapsedRealtime()
     val pasted = editor.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+    val pasteMs = android.os.SystemClock.elapsedRealtime() - pasteStartedAt
     val exposesSetTextAction = editor.actionList.any { action ->
       action.id == AccessibilityNodeInfo.ACTION_SET_TEXT
     }
@@ -850,13 +935,17 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
     }
     Log.d(
       TAG,
-      "clipboard paste action result=$pasted exposesPasteAction=$exposesPasteAction " +
+      "clipboard paste action result=$pasted pasteMs=$pasteMs " +
+        "exposesPasteAction=$exposesPasteAction " +
         "setTextActionResult=$setText exposesSetTextAction=$exposesSetTextAction " +
-        "terminalSurface=$terminalSurface",
+        "terminalSurface=$terminalSurface textChars=${sinkText.length}",
     )
     clearFocusedEditor()
     clearRecordingEditor()
     if (pasted || setText) {
+      // Some messaging apps paste asynchronously and re-read the clipboard while
+      // their composer settles; restoring too early makes them receive the old
+      // clipboard content mid-insert. Keep both inserts slow and exact.
       restoreClipboardLater(clipboard, previous, sinkText)
       return TranscriptionInsertResult.INSERTED
     }
@@ -895,117 +984,26 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
       viewId.contains("password", ignoreCase = true)
   }
 
-  private fun playStopSoundIfNeeded() {
-    if (recordingEditorKey == null || stopSoundPlayed) return
+  private fun playStartSound() {
+    if (startSoundPlayed) return
+    startSoundPlayed = true
+    feedbackSounds.playStart()
+  }
+
+  private fun playStopSoundIfNeeded(force: Boolean = false) {
+    if (recordingEditorKey == null && !force) return
+    if (stopSoundPlayed) return
     stopSoundPlayed = true
-    playFeedbackSound(stopSoundId)
+    feedbackSounds.playStop()
   }
 
   private fun initializeFeedbackSounds() {
-    releaseFeedbackSounds()
-    runCatching {
-      val pool = SoundPool.Builder()
-        .setMaxStreams(1)
-        .setAudioAttributes(feedbackAudioAttributes())
-        .build()
-      pool.setOnLoadCompleteListener { _, sampleId, status ->
-        if (status == 0) {
-          synchronized(feedbackSoundLock) { loadedFeedbackSounds.add(sampleId) }
-          Log.i(TAG, "feedback sound loaded sampleId=$sampleId")
-        } else {
-          Log.w(TAG, "feedback sound load failed status=$status")
-        }
-      }
-      feedbackSoundPool = pool
-      startSoundId = pool.load(this, R.raw.start, 1)
-      stopSoundId = pool.load(this, R.raw.stop, 1)
-      val audioManager = getSystemService(AudioManager::class.java)
-      val stream = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        AudioManager.STREAM_ACCESSIBILITY
-      } else {
-        AudioManager.STREAM_MUSIC
-      }
-      Log.i(
-        TAG,
-        "feedback audio configured stream=$stream volume=" +
-          "${audioManager.getStreamVolume(stream)}/" +
-          "${audioManager.getStreamMaxVolume(stream)} " +
-          "muted=${audioManager.isStreamMute(stream)}",
-      )
-    }.onFailure {
-      Log.w(TAG, "unable to initialize feedback sounds", it)
-      releaseFeedbackSounds()
-    }
+    feedbackSounds.prepare()
   }
 
   private fun releaseFeedbackSounds() {
-    feedbackSoundPool?.release()
-    feedbackSoundPool = null
-    feedbackFallbackPlayer?.release()
-    feedbackFallbackPlayer = null
-    startSoundId = 0
-    stopSoundId = 0
-    synchronized(feedbackSoundLock) { loadedFeedbackSounds.clear() }
+    feedbackSounds.release()
   }
-
-  private fun playStartSound() {
-    playFeedbackSound(startSoundId)
-  }
-
-  private fun playFeedbackSound(soundId: Int) {
-    if (soundId == 0) {
-      Log.w(TAG, "feedback sound skipped: sample id is not initialized")
-      return
-    }
-    val pool = feedbackSoundPool
-    val isLoaded = synchronized(feedbackSoundLock) { loadedFeedbackSounds.contains(soundId) }
-    if (pool == null || !isLoaded) {
-      Log.w(TAG, "feedback sound not ready sampleId=$soundId loaded=$isLoaded")
-      playFeedbackSoundWithMediaPlayer(soundId)
-      return
-    }
-    val streamId = pool.play(soundId, FEEDBACK_VOLUME, FEEDBACK_VOLUME, 1, 0, 1f)
-    Log.i(TAG, "feedback sound played sampleId=$soundId streamId=$streamId volume=$FEEDBACK_VOLUME")
-    if (streamId == 0) playFeedbackSoundWithMediaPlayer(soundId)
-  }
-
-  private fun playFeedbackSoundWithMediaPlayer(soundId: Int) {
-    val resourceId = when (soundId) {
-      startSoundId -> R.raw.start
-      stopSoundId -> R.raw.stop
-      else -> return
-    }
-    runCatching {
-      feedbackFallbackPlayer?.release()
-      val player = MediaPlayer().apply {
-        setAudioAttributes(feedbackAudioAttributes())
-        setDataSource(this@VoiceAccessibilityService, Uri.parse(
-          "android.resource://$packageName/$resourceId",
-        ))
-        prepare()
-      }
-      feedbackFallbackPlayer = player
-      player.setVolume(FEEDBACK_VOLUME, FEEDBACK_VOLUME)
-      player.setOnCompletionListener {
-        if (feedbackFallbackPlayer === it) feedbackFallbackPlayer = null
-        it.release()
-      }
-      player.setOnErrorListener { failedPlayer, _, _ ->
-        if (feedbackFallbackPlayer === failedPlayer) feedbackFallbackPlayer = null
-        failedPlayer.release()
-        true
-      }
-      player.start()
-      Log.i(TAG, "feedback sound fallback played resource=$resourceId volume=$FEEDBACK_VOLUME")
-    }.onFailure {
-      Log.w(TAG, "feedback sound fallback failed resource=$resourceId", it)
-    }
-  }
-
-  private fun feedbackAudioAttributes(): AudioAttributes = AudioAttributes.Builder()
-    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
-    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-    .build()
 
   private fun hasMicrophonePermission(): Boolean =
     checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
@@ -1037,13 +1035,13 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
       Toast.makeText(this, detail, Toast.LENGTH_LONG).show()
     }
   }
-
   private fun cancelRecording() {
     if (::recorder.isInitialized) recorder.cancel()
     if (::cloudTranscriber.isInitialized) cloudTranscriber.cancel()
     stopRecordingForeground()
     clearRecordingEditor()
     recordingEditorKey = null
+    recordingTargetless = false
     recordingEditorPackage = null
     recordingEditorViewId = null
     recordingEditorClassName = null
@@ -1060,17 +1058,15 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
   @Suppress("DEPRECATION")
   private fun startRecordingForeground(): Boolean = runCatching {
     if (recordingForegroundActive) return true
-    removeRecordingNotification()
     createRecordingNotificationChannel()
-    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-    val contentIntent = launchIntent?.let {
+    val contentIntent = cachedContentIntent ?: packageManager.getLaunchIntentForPackage(packageName)?.let {
       PendingIntent.getActivity(
         this,
         0,
         it,
         PendingIntent.FLAG_UPDATE_CURRENT or pendingIntentMutabilityFlag(),
       )
-    }
+    }?.also { cachedContentIntent = it }
     val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       Notification.Builder(this, RECORDING_CHANNEL_ID)
     } else {
@@ -1125,7 +1121,11 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
   }
 
   private fun createRecordingNotificationChannel() {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    if (notificationChannelReady) return
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+      notificationChannelReady = true
+      return
+    }
     getSystemService(NotificationManager::class.java).createNotificationChannel(
       NotificationChannel(
         RECORDING_CHANNEL_ID,
@@ -1136,6 +1136,7 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
         setShowBadge(false)
       },
     )
+    notificationChannelReady = true
   }
 
   private fun pendingIntentMutabilityFlag(): Int =
@@ -1152,7 +1153,9 @@ class VoiceAccessibilityService : AccessibilityService(), VoiceOverlayView.Liste
     const val OVERLAY_REFRESH_DELAY_MS = 180L
     const val OVERLAY_REFRESH_HIDDEN_INTERVAL_MS = 2_500L
     const val OVERLAY_REFRESH_INTERVAL_MS = 750L
-    const val CLIPBOARD_RESTORE_DELAY_MS = 800L
+    const val CLIPBOARD_RESTORE_DELAY_MS = 2_500L
     const val FEEDBACK_VOLUME = 0.52f
+    /** Placeholder key used while recording without a text target, so stop stays available. */
+    const val TARGETLESS_RECORDING_KEY = "none"
   }
 }

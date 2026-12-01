@@ -85,14 +85,14 @@ class VoiceAudioRecorder(
     }
     if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       Log.w(TAG, "start rejected: microphone permission missing")
-      listener.onRecordingError("Microfono non autorizzato")
+      notifyError("Microfono non autorizzato")
       return false
     }
 
     synchronized(lock) {
       if (closed || recording.get()) return false
       if (audioRecord != null) {
-        listener.onRecordingError("Microfono in chiusura. Riprova tra poco.")
+        notifyError("Microfono in chiusura. Riprova tra poco.")
         return false
       }
 
@@ -103,7 +103,7 @@ class VoiceAudioRecorder(
       )
       if (minimumBuffer <= 0) {
         Log.e(TAG, "start rejected: invalid minimum buffer=$minimumBuffer")
-        listener.onRecordingError("Microfono non disponibile")
+        notifyError("Microfono non disponibile")
         return false
       }
 
@@ -117,21 +117,21 @@ class VoiceAudioRecorder(
           bufferSize,
         )
       }.getOrElse {
-        listener.onRecordingError("Impossibile inizializzare il microfono")
+        notifyError("Impossibile inizializzare il microfono")
         return false
       }
 
       if (record.state != AudioRecord.STATE_INITIALIZED) {
         Log.e(TAG, "start rejected: AudioRecord not initialized")
         record.release()
-        listener.onRecordingError("Microfono non inizializzato")
+        notifyError("Microfono non inizializzato")
         return false
       }
 
       val directory = File(appContext.cacheDir, "voice-recordings")
       if (!directory.exists() && !directory.mkdirs()) {
         record.release()
-        listener.onRecordingError("Impossibile preparare l'audio temporaneo")
+        notifyError("Impossibile preparare l'audio temporaneo")
         return false
       }
 
@@ -139,7 +139,7 @@ class VoiceAudioRecorder(
       if (!requestAudioFocus()) {
         Log.w(TAG, "start rejected: audio focus not granted")
         record.release()
-        listener.onRecordingError("Un'altra app sta usando il microfono")
+        notifyError("Un'altra app sta usando il microfono")
         return false
       }
 
@@ -161,7 +161,7 @@ class VoiceAudioRecorder(
         outputFile = null
         abandonAudioFocus()
         record.release()
-        listener.onRecordingError("Impossibile avviare la registrazione")
+        notifyError("Impossibile avviare la registrazione")
         return false
       }
 
@@ -178,19 +178,21 @@ class VoiceAudioRecorder(
         runCatching { record.stop() }
         record.release()
         abandonAudioFocus()
-        listener.onRecordingError("Impossibile avviare la registrazione")
+        notifyError("Impossibile avviare la registrazione")
         return false
       }
       return true
     }
   }
 
-  fun stop() {
+  /** Schedules the tail capture; returns true when this call accepted the stop. */
+  fun stop(): Boolean {
     val accepted = synchronized(lock) {
       recording.get() && captureTail?.requestStop(SystemClock.elapsedRealtime()) == true
     }
     if (accepted) clearPendingMeter()
     Log.d(TAG, "stop requested tailScheduled=$accepted")
+    return accepted
   }
 
   private fun stopImmediately() {
@@ -296,7 +298,7 @@ class VoiceAudioRecorder(
         runCatching { record.stop() }
         mainHandler.post {
           if (isCurrentSession(sessionId) && !closed) {
-            listener.onRecordingError("Errore durante la registrazione")
+            notifyError("Errore durante la registrazione")
           }
         }
       }
@@ -332,7 +334,7 @@ class VoiceAudioRecorder(
       file.delete()
       mainHandler.post {
         if (isCurrentSession(sessionId) && !closed) {
-          listener.onRecordingError("Registrazione vuota")
+          notifyError("Registrazione vuota")
         }
       }
       return
@@ -349,7 +351,7 @@ class VoiceAudioRecorder(
       file.delete()
       mainHandler.post {
         if (isCurrentSession(sessionId) && !closed) {
-          listener.onRecordingError("Impossibile finalizzare l'audio")
+          notifyError("Impossibile finalizzare l'audio")
         }
       }
       return
@@ -359,15 +361,30 @@ class VoiceAudioRecorder(
     Log.i(TAG, "recording finished durationMs=$duration bytes=$bytesWritten")
     mainHandler.post {
       if (isCurrentSession(sessionId) && !closed) {
-        listener.onRecordingFinished(file, duration)
+        notifyFinished(file, duration)
       } else {
         file.delete()
       }
     }
   }
 
-  private fun postMeter(value: Float, sessionId: Long) {
-    synchronized(meterLock) {
+  private fun notifyError(message: String) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      if (!closed) listener.onRecordingError(message)
+    } else {
+      mainHandler.post { if (!closed) listener.onRecordingError(message) }
+    }
+  }
+
+  private fun notifyFinished(file: File, durationMs: Long) {
+    if (Looper.myLooper() == Looper.getMainLooper()) {
+      listener.onRecordingFinished(file, durationMs)
+    } else {
+      mainHandler.post { if (!closed) listener.onRecordingFinished(file, durationMs) }
+    }
+  }
+
+  private fun postMeter(value: Float, sessionId: Long) {    synchronized(meterLock) {
       if (closed) return
       pendingMeter = sessionId to value
       if (meterCallbackPosted) return
