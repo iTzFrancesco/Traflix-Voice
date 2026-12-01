@@ -295,7 +295,16 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
     }
 
     val sinkText = VoiceInputSafety.textForEditor(text, currentEditorInfo?.inputType ?: 0)
-    val committed = currentInputConnection?.commitText(sinkText, 1) == true
+    // Finish any composing region first. Messaging composers often keep an
+    // active composition while the user types; committing on top of it can make
+    // the app replace, reflow or re-emit the text in two visible steps.
+    val connection = currentInputConnection
+    val committed = if (connection == null) {
+      false
+    } else {
+      runCatching { connection.finishComposingText() }
+      connection.commitText(sinkText, 1) == true
+    }
     recordingGeneration = null
     keyboardView?.setState(
       if (committed) MicIndicatorState.SUCCESS else MicIndicatorState.ERROR,
@@ -461,7 +470,9 @@ class VoiceInputMethodService : InputMethodService(), VoiceKeyboardView.Listener
         { reference.get()?.externalEditorIdentity() },
         { text ->
           val sinkText = VoiceInputSafety.textForEditor(text, inputType)
-          reference.get()?.currentInputConnection?.commitText(sinkText, 1) == true
+          val connection = reference.get()?.currentInputConnection ?: return@VoiceTranscriptTarget false
+          runCatching { connection.finishComposingText() }
+          connection.commitText(sinkText, 1) == true
         },
       )
     }
